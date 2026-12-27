@@ -104,6 +104,7 @@ contract AppUsageRewards {
         uint256 totalShares;
         for (uint256 i = 0; i < contributors.length; i++) {
             require(contributors[i] != address(0), "Contributor required");
+            require(contributors[i] != address(this), "Cannot pay contract");
             require(sharesBps[i] > 0, "Share required");
             for (uint256 j = 0; j < i; j++) {
                 require(contributors[j] != contributors[i], "Duplicate contributor");
@@ -184,10 +185,21 @@ contract AppUsageRewards {
     }
 
     function _safeTransfer(address recipient, uint256 amount) private {
+        require(recipient != address(this), "Cannot pay contract");
+        uint256 contractBalanceBefore = rewardToken.balanceOf(address(this));
+        uint256 recipientBalanceBefore = rewardToken.balanceOf(recipient);
         (bool success, bytes memory result) = address(rewardToken).call(
             abi.encodeCall(IERC20RewardsToken.transfer, (recipient, amount))
         );
         require(success && (result.length == 0 || abi.decode(result, (bool))), "Token transfer failed");
+        require(
+            contractBalanceBefore - rewardToken.balanceOf(address(this)) == amount,
+            "Unsupported transfer amount"
+        );
+        require(
+            rewardToken.balanceOf(recipient) - recipientBalanceBefore == amount,
+            "Unsupported transfer amount"
+        );
     }
 
     function _safeTransferFrom(address sender, uint256 amount) private {

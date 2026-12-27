@@ -13,7 +13,9 @@ reporters, and can fund the pool. Contributors can link a payout wallet by calli
 `setPayoutWallet` from their registered contributor address; until then, rewards go
 to that address. Each authorized reporter submits a unique batch ID and reward
 amount, which are permanently recorded and paid from funded balances. There is no
-administrator withdrawal function.
+administrator withdrawal function. Funding and payouts both require the ERC-20
+token to move the exact requested amount, so fee-on-transfer tokens are rejected.
+The rewards contract itself cannot be registered as a contributor or payout wallet.
 
 Usage itself is reported by an authorized account; the contract does not independently
 verify app downloads, subscriptions, or other off-chain usage metrics. Reporter
