@@ -6,6 +6,8 @@ import "../AppUsageRewards.sol";
 contract MockRewardsToken is IERC20RewardsToken {
     mapping(address => uint256) public balanceOf;
     mapping(address => mapping(address => uint256)) public allowance;
+    uint256 public transferFeeBps;
+    bool public skipTransferAccounting;
 
     function mint(address account, uint256 amount) external {
         balanceOf[account] += amount;
@@ -16,10 +18,21 @@ contract MockRewardsToken is IERC20RewardsToken {
         return true;
     }
 
+    function setTransferFeeBps(uint256 feeBps) external {
+        transferFeeBps = feeBps;
+    }
+
+    function setSkipTransferAccounting(bool skip) external {
+        skipTransferAccounting = skip;
+    }
+
     function transfer(address recipient, uint256 amount) external returns (bool) {
         require(balanceOf[msg.sender] >= amount, "Insufficient balance");
-        balanceOf[msg.sender] -= amount;
-        balanceOf[recipient] += amount;
+        if (!skipTransferAccounting) {
+            uint256 fee = (amount * transferFeeBps) / 10_000;
+            balanceOf[msg.sender] -= amount;
+            balanceOf[recipient] += amount - fee;
+        }
         return true;
     }
 
@@ -113,6 +126,84 @@ contract AppUsageRewardsTest {
         );
         require(!success, "Duplicate usage batch was paid");
         require(rewards.totalPaid() == 1, "Duplicate changed paid total");
+    }
+
+    function testCannotRegisterRewardsContractAsContributor() external {
+        MockRewardsToken token = new MockRewardsToken();
+        AppUsageRewards rewards = new AppUsageRewards(token);
+        address[] memory contributors = new address[](1);
+        contributors[0] = address(rewards);
+        uint16[] memory shares = new uint16[](1);
+        shares[0] = 10_000;
+
+        (bool success,) = address(rewards).call(
+            abi.encodeCall(
+                AppUsageRewards.registerApp,
+                (keccak256("app"), contributors, shares)
+            )
+        );
+        require(!success, "Rewards contract registered as contributor");
+        require(!rewards.appRegistered(keccak256("app")), "Rejected app marked registered");
+    }
+
+    function testFeeOnTransferPayoutRevertsWithoutPaying() external {
+        MockRewardsToken token = new MockRewardsToken();
+        AppUsageRewards rewards = new AppUsageRewards(token);
+        bytes32 appId = keccak256("app");
+        bytes32 batchId = keccak256("batch");
+        address contributor = address(0xB0B);
+        address[] memory contributors = new address[](1);
+        contributors[0] = contributor;
+        uint16[] memory shares = new uint16[](1);
+        shares[0] = 10_000;
+        rewards.registerApp(appId, contributors, shares);
+        rewards.setUsageReporter(address(this), true);
+        token.mint(address(this), 100);
+        token.approve(address(rewards), 100);
+        rewards.fund(100);
+        token.setTransferFeeBps(100);
+
+        (bool success,) = address(rewards).call(
+            abi.encodeCall(
+                AppUsageRewards.reportUsage,
+                (appId, batchId, 100)
+            )
+        );
+        require(!success, "Fee-on-transfer payout succeeded");
+        require(!rewards.usageBatchProcessed(batchId), "Failed fee payout marked batch");
+        require(rewards.totalPaid() == 0, "Failed fee payout changed paid total");
+        require(token.balanceOf(contributor) == 0, "Contributor received fee-shorted payout");
+        require(token.balanceOf(address(rewards)) == 100, "Pool balance changed after failed payout");
+    }
+
+    function testNoOpTokenTransferCannotCountAsPaid() external {
+        MockRewardsToken token = new MockRewardsToken();
+        AppUsageRewards rewards = new AppUsageRewards(token);
+        bytes32 appId = keccak256("app");
+        bytes32 batchId = keccak256("batch");
+        address contributor = address(0xB0B);
+        address[] memory contributors = new address[](1);
+        contributors[0] = contributor;
+        uint16[] memory shares = new uint16[](1);
+        shares[0] = 10_000;
+        rewards.registerApp(appId, contributors, shares);
+        rewards.setUsageReporter(address(this), true);
+        token.mint(address(this), 5);
+        token.approve(address(rewards), 5);
+        rewards.fund(5);
+        token.setSkipTransferAccounting(true);
+
+        (bool success,) = address(rewards).call(
+            abi.encodeCall(
+                AppUsageRewards.reportUsage,
+                (appId, batchId, 5)
+            )
+        );
+        require(!success, "No-op token transfer counted as paid");
+        require(!rewards.usageBatchProcessed(batchId), "No-op payout marked batch");
+        require(rewards.totalPaid() == 0, "No-op payout changed paid total");
+        require(token.balanceOf(contributor) == 0, "Contributor credited without transfer");
+        require(token.balanceOf(address(rewards)) == 5, "Pool tokens moved on no-op transfer");
     }
 
 }
